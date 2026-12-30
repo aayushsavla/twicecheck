@@ -60,6 +60,19 @@ class Runner:
         statuses = action()
         return statuses, self.db.take_snapshot()
 
+    def probe(self, request) -> tuple[str, bool]:
+        """Send the request once from a clean start.
+
+        Returns the app's answer and whether anything in the database
+        changed. Used by 'scan' to decide if a request is worth testing.
+        """
+        self.db.restore_backup()
+        before = self.db.take_snapshot()
+        status = self.sender.one_by_one(request, 1)[0]
+        after = self.db.take_snapshot()
+        changed = bool(describe_difference(before, after, ignore={}))
+        return status, changed
+
     def run(self, check: Check) -> list[Result]:
         results = []
         if check.twice:

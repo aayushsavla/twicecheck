@@ -42,6 +42,19 @@ jobs:
             exit 1
           fi
 
+      - name: Scan must find both bugs without being told where
+        run: |
+          set +e
+          twicecheck scan http://localhost:8000 \
+            --database-url postgresql://shop:shop@localhost:5432/shop | tee scan.txt
+          code=${PIPESTATUS[0]}
+          set -e
+          grep -q "2 bug(s) found" scan.txt
+          if [ "$code" -ne 1 ]; then
+            echo "Expected scan to find bugs (exit code 1), got $code"
+            exit 1
+          fi
+
       - name: Stop the victim shop
         if: always()
         run: docker compose -f victim_shop/docker-compose.yml down

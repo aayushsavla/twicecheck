@@ -63,7 +63,11 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -e ".[dev]"
 
-# 3. Run it
+# 3. Let it find the bugs by itself
+twicecheck scan http://localhost:8000 \
+  --database-url postgresql://shop:shop@localhost:5432/shop
+
+# Or test a hand-written list of requests
 twicecheck run examples/buggy.yml    # reports 2 bugs
 twicecheck run examples/safe.yml     # reports no bugs
 
@@ -72,6 +76,29 @@ docker compose -f victim_shop/docker-compose.yml down
 ```
 
 ## Use it on your own app
+
+### Option 1: scan (no setup)
+
+```bash
+twicecheck scan http://localhost:8000 --database-url postgresql://user:password@localhost:5432/mydb
+```
+
+`scan` reads the description that FastAPI apps publish at `/openapi.json`,
+then:
+
+1. lists every action that could change data (POST, PUT, PATCH, DELETE);
+2. makes up sample data of the right kind for each one;
+3. sends each once, and keeps the ones the app accepts and that really
+   change the database;
+4. runs the same-moment test on all of them, and the twice test on the ones
+   that should be safe to repeat (webhooks, PUT and DELETE, and requests
+   that carry an event or idempotency ID).
+
+It prints what it tested and what it skipped, with the reason. Add
+`--write checks.yml` to save the list so you can replace the sample data
+with real data.
+
+### Option 2: a settings file (full control)
 
 Write a settings file:
 
@@ -105,14 +132,17 @@ Add `--markdown report.md` to also write the report for a pull request comment.
   official Postgres Docker image). Never point it at a production database.
 - Only sees changes in the database. Emails sent, files written and calls
   to other services are not checked.
-- You list the requests to test by hand.
+- `scan` uses made-up sample data. Actions that need real data (an existing
+  order ID, a logged-in user) are skipped and reported; list those in a
+  settings file.
+- `scan` sends real write requests, including DELETE. Use it only against a
+  test copy of the app.
 
 ## Planned next
 
-1. Read a code change and pick the affected requests automatically.
-2. Build test requests from the app's own API description.
-3. A set of real past bugs from public projects, with the share this tool catches.
-4. A GitHub App that comments on pull requests.
+1. Read a code change and test only the actions it touched.
+2. A set of real past bugs from public projects, with the share this tool catches.
+3. A GitHub App that comments on pull requests.
 
 ## Development
 
