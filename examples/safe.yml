@@ -1,0 +1,21 @@
+# Tests the SAFE versions in the victim shop.
+# twicecheck should report no bugs.
+
+base_url: http://localhost:8000
+database_url: postgresql://shop:shop@localhost:5432/shop
+
+checks:
+  - name: payment message (safe)
+    request:
+      method: POST
+      path: /safe/webhooks/payment
+      json: {event_id: evt_1, customer: alice, amount: 50}
+    twice: true
+    same_moment: 10
+
+  - name: buy last ticket (safe)
+    request:
+      method: POST
+      path: /safe/tickets/buy
+      json: {customer: someone}
+    same_moment: 10

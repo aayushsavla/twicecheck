@@ -1,0 +1,156 @@
+"""The two tests.
+
+Both use the same idea: work out what the database SHOULD look like by
+doing things the normal, safe way, then do the risky thing and compare.
+
+  Twice test:
+      normal = send the request once
+      risky  = send the same request twice
+      A request that is safe to repeat must leave the same result.
+
+  Same-moment test:
+      normal = send N copies one by one
+      risky  = send N copies at the exact same time
+      Timing must not change the result.
+
+The normal run is done two times. Whatever differs between those two
+identical runs (clock times, random IDs) is noise and is ignored.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+
+from .config import Check, Config
+from .database import Database, DatabaseError, describe_difference, find_changing_columns
+from .sender import Sender
+
+PASS = "pass"
+BUG = "bug"
+UNSURE = "unsure"
+
+
+@dataclass
+class Result:
+    check_name: str
+    test: str  # "twice" or "same moment"
+    verdict: str  # PASS, BUG or UNSURE
+    summary: str
+    details: list[str] = field(default_factory=list)
+    reproduce: list[str] = field(default_factory=list)
+    statuses: str = ""
+
+
+def _count_statuses(statuses: list[str]) -> str:
+    """Turn ['200', '200', '500'] into '2 x 200, 1 x 500'."""
+    counted = Counter(statuses)
+    return ", ".join(f"{n} x {status}" for status, n in sorted(counted.items()))
+
+
+class Runner:
+    def __init__(self, config: Config, database: Database, sender: Sender):
+        self.config = config
+        self.db = database
+        self.sender = sender
+
+    def _run_from_clean(self, action):
+        """Reset the database, do `action`, and return (statuses, snapshot)."""
+        self.db.restore_backup()
+        statuses = action()
+        return statuses, self.db.take_snapshot()
+
+    def run(self, check: Check) -> list[Result]:
+        results = []
+        if check.twice:
+            results.append(self._twice(check))
+        if check.same_moment >= 2:
+            results.append(self._same_moment(check))
+        return results
+
+    # ------------------------------------------------------------------
+
+    def _twice(self, check: Check) -> Result:
+        request = check.request
+        result = Result(check.name, "twice", PASS, "")
+        try:
+            _, once = self._run_from_clean(lambda: self.sender.one_by_one(request, 1))
+            _, once_again = self._run_from_clean(
+                lambda: self.sender.one_by_one(request, 1)
+            )
+            ignore = find_changing_columns(once, once_again)
+
+            statuses, twice = self._run_from_clean(
+                lambda: self.sender.one_by_one(request, 2)
+            )
+        except DatabaseError as error:
+            result.verdict, result.summary = UNSURE, str(error)
+            return result
+
+        result.statuses = _count_statuses(statuses)
+        problems = describe_difference(once, twice, ignore)
+        if problems:
+            result.verdict = BUG
+            result.summary = (
+                "Sending this request twice left a different result "
+                "than sending it once."
+            )
+            result.details = problems
+            result.reproduce = [
+                "Start from a clean database.",
+                "Run this command two times:",
+                "    " + self.sender.as_curl(request),
+                "Compare the tables named above with what one run leaves.",
+            ]
+        else:
+            result.summary = "Sending it twice left the same result as sending it once."
+        return result
+
+    # ------------------------------------------------------------------
+
+    def _same_moment(self, check: Check) -> Result:
+        request, copies = check.request, check.same_moment
+        result = Result(check.name, "same moment", PASS, "")
+        try:
+            _, in_turn = self._run_from_clean(
+                lambda: self.sender.one_by_one(request, copies)
+            )
+            _, in_turn_again = self._run_from_clean(
+                lambda: self.sender.one_by_one(request, copies)
+            )
+            ignore = find_changing_columns(in_turn, in_turn_again)
+
+            # Timing bugs do not show on every try, so try a few times and
+            # stop at the first one that goes wrong.
+            for attempt in range(1, self.config.attempts + 1):
+                statuses, together = self._run_from_clean(
+                    lambda: self.sender.same_moment(request, copies)
+                )
+                problems = describe_difference(in_turn, together, ignore)
+                if problems:
+                    break
+        except DatabaseError as error:
+            result.verdict, result.summary = UNSURE, str(error)
+            return result
+
+        result.statuses = _count_statuses(statuses)
+        if problems:
+            result.verdict = BUG
+            result.summary = (
+                f"Sending {copies} copies at the same moment left a different "
+                f"result than sending them one by one (seen on try {attempt})."
+            )
+            result.details = problems
+            result.reproduce = [
+                "Start from a clean database.",
+                f"Run this command {copies} times at the same moment "
+                "(for example, in a shell loop ending each with '&'):",
+                "    " + self.sender.as_curl(request),
+                "Compare the tables named above with what one-by-one runs leave.",
+            ]
+        else:
+            result.summary = (
+                f"{copies} copies at the same moment left the same result as "
+                f"one by one ({self.config.attempts} tries)."
+            )
+        return result

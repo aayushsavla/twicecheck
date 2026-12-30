@@ -1,0 +1,20 @@
+# Tests the BUGGY versions in the victim shop.
+# twicecheck should report 2 bugs.
+
+base_url: http://localhost:8000
+database_url: postgresql://shop:shop@localhost:5432/shop
+
+checks:
+  - name: payment message (buggy)
+    request:
+      method: POST
+      path: /buggy/webhooks/payment
+      json: {event_id: evt_1, customer: alice, amount: 50}
+    twice: true
+
+  - name: buy last ticket (buggy)
+    request:
+      method: POST
+      path: /buggy/tickets/buy
+      json: {customer: someone}
+    same_moment: 10

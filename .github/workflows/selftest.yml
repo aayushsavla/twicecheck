@@ -1,0 +1,47 @@
+# Runs on every push and pull request.
+# It proves the tool still works: it must find the 2 planted bugs in the
+# victim shop, and must find nothing wrong in the safe versions.
+
+name: selftest
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install twicecheck
+        run: pip install -e ".[dev]"
+
+      - name: Unit tests
+        run: pytest -q
+
+      - name: Start the victim shop
+        run: docker compose -f victim_shop/docker-compose.yml up -d --build
+
+      - name: Safe versions must pass
+        run: twicecheck run examples/safe.yml --wait 90
+
+      - name: Buggy versions must be caught
+        run: |
+          set +e
+          twicecheck run examples/buggy.yml --markdown report.md
+          code=$?
+          set -e
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 1 ]; then
+            echo "Expected twicecheck to find bugs (exit code 1), got $code"
+            exit 1
+          fi
+
+      - name: Stop the victim shop
+        if: always()
+        run: docker compose -f victim_shop/docker-compose.yml down
