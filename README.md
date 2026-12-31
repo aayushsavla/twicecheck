@@ -97,6 +97,9 @@ then:
 5. pairs up different actions that change the same table and runs the
    together test on each pair (`--max-pairs` sets the limit, default 10).
 
+If the app needs a login, pass the token with
+`--header "Authorization: Bearer <token>"`.
+
 It prints what it tested and what it skipped, with the reason. Add
 `--write checks.yml` to save the list so you can replace the sample data
 with real data.
@@ -156,7 +159,9 @@ Add `--markdown report.md` to also write the report for a pull request comment.
 
 1. Read a code change and test only the actions it touched.
 2. Grow the [benchmark of real bugs](benchmark/README.md) (8 of 10 caught so far)
-   and run the tool against real projects, not only rebuilt copies.
+   and run the tool on more real projects
+   ([first run](docs/real-project-run.md): found a signup race in the official
+   FastAPI starter project).
 3. A GitHub App that comments on pull requests.
 
 ## Development

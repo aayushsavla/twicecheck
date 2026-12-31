@@ -108,6 +108,17 @@ def scan_command(args) -> int:
         return _fail(str(error))
 
     candidates = find_candidates(description, exclude=args.exclude)
+
+    # Headers given on the command line (for example a login token) go on
+    # every request.
+    extra_headers = {}
+    for item in args.header or []:
+        name, _, value = item.partition(":")
+        if not value:
+            return _fail(f"--header must look like 'Name: value', got: {item}")
+        extra_headers[name.strip()] = value.strip()
+    for candidate in candidates:
+        candidate.request.headers = {**extra_headers, **candidate.request.headers}
     if not candidates:
         print("This app has no actions that change data. Nothing to test.")
         return EXIT_OK
@@ -300,6 +311,12 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=10,
         help="most pairs of different actions to test together (default 10, 0 = none)",
+    )
+    scan.add_argument(
+        "--header",
+        action="append",
+        metavar="'Name: value'",
+        help="send this header with every request, e.g. a login token (can repeat)",
     )
     scan.add_argument("--exclude", metavar="REGEX", help="skip addresses matching this pattern")
     scan.add_argument("--write", metavar="FILE", help="save the checks it built to a settings file")

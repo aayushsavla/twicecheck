@@ -44,8 +44,8 @@ listed from reading the real fix only.
   first tried, and the tool was extended to catch them.
 
 A fair summary: the tool catches the common check-then-act and
-read-then-write patterns in small copies of real bugs. It has not yet been
-shown to catch them in a full real project.
+read-then-write patterns in small copies of real bugs. For the tool run against a full real
+project, see [the real project run](../docs/real-project-run.md).
 
 ## What the misses say
 

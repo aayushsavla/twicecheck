@@ -222,7 +222,7 @@ class Runner:
                 result.summary = (
                     f"The app failed with a server error on {crashes} of {copies} "
                     f"copies sent at the same moment (seen on try {attempt}). "
-                    "One by one, every copy succeeded."
+                    "One by one, no copy got a server error."
                 )
                 problems = [
                     "The database ended up correct, so a database rule probably "
