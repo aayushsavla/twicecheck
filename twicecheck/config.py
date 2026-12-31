@@ -33,12 +33,17 @@ class Check:
     same_moment:  how many copies to send at the exact same time. The app
                   must end up in the same state as when they arrive one by
                   one. 0 means skip this test.
+    together:     two DIFFERENT requests to send at the same moment. The app
+                  must end up as if one of them had fully finished before
+                  the other started (either order is fine). When this is
+                  set, 'request' is not used.
     """
 
     name: str
-    request: Request
+    request: Request | None = None
     twice: bool = False
     same_moment: int = 0
+    together: list[Request] = field(default_factory=list)
 
 
 @dataclass
@@ -57,6 +62,15 @@ def _require(data: dict, key: str, where: str):
     return data[key]
 
 
+def _read_request(data: dict, where: str) -> Request:
+    return Request(
+        method=str(_require(data, "method", where)).upper(),
+        path=_require(data, "path", where),
+        json=data.get("json"),
+        headers=data.get("headers") or {},
+    )
+
+
 def load(path: str | Path) -> Config:
     path = Path(path)
     if not path.exists():
@@ -67,13 +81,16 @@ def load(path: str | Path) -> Config:
     checks = []
     for index, item in enumerate(_require(data, "checks", str(path)), start=1):
         where = f"check number {index}"
-        request_data = _require(item, "request", where)
-        request = Request(
-            method=str(_require(request_data, "method", where)).upper(),
-            path=_require(request_data, "path", where),
-            json=request_data.get("json"),
-            headers=request_data.get("headers") or {},
-        )
+
+        if "together" in item:
+            pair = [_read_request(r, where) for r in item["together"] or []]
+            if len(pair) != 2:
+                raise ConfigError(f"{where}: 'together' needs exactly two requests")
+            default_name = " + ".join(f"{r.method} {r.path}" for r in pair)
+            checks.append(Check(name=item.get("name") or default_name, together=pair))
+            continue
+
+        request = _read_request(_require(item, "request", where), where)
         check = Check(
             name=item.get("name") or f"{request.method} {request.path}",
             request=request,

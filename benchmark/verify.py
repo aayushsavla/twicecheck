@@ -26,6 +26,8 @@ EXPECTED = {
     "medusa-2341 fixed": "crash",
     "polar-13429 buggy": "crash",
     "polar-13429 fixed": "crash",
+    "polar-14199 buggy": "data",
+    "polar-14199 fixed": "pass",
 }
 
 

@@ -11,7 +11,7 @@ import time
 from contextlib import asynccontextmanager
 
 import psycopg
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel
 
@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS cart_tax_lines (
     cart_id INTEGER NOT NULL,
     amount INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS org_members (
+    user_id INTEGER PRIMARY KEY,
+    role TEXT NOT NULL
+);
 """
 
 # Cart 1 starts with two tax lines and no order (used by the Medusa case).
@@ -57,6 +61,10 @@ SEED = """
 INSERT INTO cart_tax_lines (cart_id, amount)
 SELECT 1, amount FROM (VALUES (120), (80)) AS seed(amount)
 WHERE NOT EXISTS (SELECT 1 FROM cart_tax_lines);
+
+INSERT INTO org_members (user_id, role)
+SELECT * FROM (VALUES (1, 'owner'), (2, 'admin')) AS seed(user_id, role)
+WHERE NOT EXISTS (SELECT 1 FROM org_members);
 """
 
 
@@ -278,3 +286,84 @@ def polar_13429_fixed(confirm: Confirm):
 def polar_13429_charges():
     """How many times the card was charged (the tool cannot see this)."""
     return {"charges": len(CHARGES)}
+
+
+# ----------------------------------------------------------------------
+# Case 5: polarsource/polar #14199
+# "prevent ownerless orgs in set_role x transfer_ownership race"
+#
+# Two DIFFERENT requests. "Set role" read the member's role, saw they were
+# not the owner, and then wrote the new role without checking again.
+# If "transfer ownership" made that member the owner in between, the write
+# removed the new owner's role and the organisation had no owner.
+# The fix only writes when the role is still the one that was read.
+# ----------------------------------------------------------------------
+
+
+class SetRole(BaseModel):
+    user_id: int
+    role: str
+
+
+class Transfer(BaseModel):
+    from_user: int
+    to_user: int
+
+
+def _set_role(change: SetRole, only_if_unchanged: bool):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT role FROM org_members WHERE user_id = %s", (change.user_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "not a member")
+        previous_role = row[0]
+        if previous_role == "owner":
+            raise HTTPException(400, "the owner role cannot be removed")
+
+        if only_if_unchanged:
+            updated = conn.execute(
+                "UPDATE org_members SET role = %s WHERE user_id = %s AND role = %s",
+                (change.role, change.user_id, previous_role),
+            ).rowcount
+            if updated == 0:
+                raise HTTPException(409, "role was changed by another request")
+        else:
+            conn.execute(
+                "UPDATE org_members SET role = %s WHERE user_id = %s",
+                (change.role, change.user_id),
+            )
+        return {"user_id": change.user_id, "role": change.role}
+
+
+@app.post("/polar-14199/buggy/members/role")
+def polar_14199_buggy(change: SetRole):
+    return _set_role(change, only_if_unchanged=False)
+
+
+@app.post("/polar-14199/fixed/members/role")
+def polar_14199_fixed(change: SetRole):
+    return _set_role(change, only_if_unchanged=True)
+
+
+@app.post("/polar-14199/transfer-ownership")
+def polar_14199_transfer(transfer: Transfer):
+    with connect() as conn:
+        rows = dict(
+            conn.execute(
+                "SELECT user_id, role FROM org_members WHERE user_id IN (%s, %s) "
+                "ORDER BY user_id FOR UPDATE",
+                (transfer.from_user, transfer.to_user),
+            ).fetchall()
+        )
+        if rows.get(transfer.from_user) != "owner":
+            raise HTTPException(400, "only the owner can transfer ownership")
+        conn.execute(
+            "UPDATE org_members SET role = 'owner' WHERE user_id = %s",
+            (transfer.to_user,),
+        )
+        conn.execute(
+            "UPDATE org_members SET role = 'admin' WHERE user_id = %s",
+            (transfer.from_user,),
+        )
+        return {"owner": transfer.to_user}

@@ -32,6 +32,10 @@ from .database import (
 )
 from .sender import Sender
 
+# Small waits (in seconds) tried one after another in the together test:
+# first both at once, then each request given a slightly longer wait.
+HEAD_STARTS = [0.0, 0.001, 0.002, 0.004, 0.008, 0.015]
+
 PASS = "pass"
 BUG = "bug"
 UNSURE = "unsure"
@@ -88,6 +92,8 @@ class Runner:
         return status, changed
 
     def run(self, check: Check) -> list[Result]:
+        if check.together:
+            return [self._together(check)]
         results = []
         if check.twice:
             results.append(self._twice(check))
@@ -208,4 +214,81 @@ class Runner:
                 f"{copies} copies at the same moment left the same result as "
                 f"one by one ({self.config.attempts} tries)."
             )
+        return result
+
+    # ------------------------------------------------------------------
+
+    def _together(self, check: Check) -> Result:
+        first, second = check.together
+        result = Result(check.name, "together", PASS, "")
+        try:
+            # The two safe outcomes: first fully before second, and the
+            # other way round. Anything else is a bug.
+            statuses_ab, a_then_b = self._run_from_clean(
+                lambda: self.sender.in_order([first, second])
+            )
+            _, a_then_b_again = self._run_from_clean(
+                lambda: self.sender.in_order([first, second])
+            )
+            statuses_ba, b_then_a = self._run_from_clean(
+                lambda: self.sender.in_order([second, first])
+            )
+            ignore = merge_ignored(
+                find_changing_columns(a_then_b, a_then_b_again),
+                self.db.auto_numbered_columns(),
+            )
+            crashes_in_order = count_crashes(statuses_ab) + count_crashes(statuses_ba)
+
+            problems: list[str] = []
+            crashes = 0
+            for attempt in range(1, self.config.attempts + 1):
+                # Give one request, then the other, a tiny head start.
+                wait = HEAD_STARTS[((attempt - 1) // 2) % len(HEAD_STARTS)]
+                head_starts = [wait, 0.0] if attempt % 2 else [0.0, wait]
+                statuses, together = self._run_from_clean(
+                    lambda: self.sender.together([first, second], head_starts)
+                )
+                versus_ab = describe_difference(a_then_b, together, ignore)
+                versus_ba = describe_difference(b_then_a, together, ignore)
+                problems = []
+                if versus_ab and versus_ba:
+                    problems = min(versus_ab, versus_ba, key=len)
+                crashes = 0 if crashes_in_order else count_crashes(statuses)
+                if problems or crashes:
+                    break
+        except DatabaseError as error:
+            result.verdict, result.summary = UNSURE, str(error)
+            return result
+
+        result.statuses = _count_statuses(statuses)
+        if problems:
+            result.verdict, result.kind = BUG, "data"
+            result.summary = (
+                "Sending these two requests at the same moment left a result "
+                "that neither order gives when they are sent one after the "
+                f"other (seen on try {attempt})."
+            )
+            result.details = ["Compared with the closest one-after-the-other result:"]
+            result.details += problems
+        elif crashes:
+            result.verdict, result.kind = BUG, "crash"
+            result.summary = (
+                "The app failed with a server error when these two requests "
+                f"were sent at the same moment (seen on try {attempt}). "
+                "One after the other, both orders worked."
+            )
+        else:
+            result.summary = (
+                "Sent at the same moment, the result always matched one of the "
+                f"two one-after-the-other orders ({self.config.attempts} tries)."
+            )
+        if result.verdict == BUG:
+            result.reproduce = [
+                "Start from a clean database.",
+                "Run these two commands at the same moment "
+                "(put '&' after the first):",
+                "    " + self.sender.as_curl(first),
+                "    " + self.sender.as_curl(second),
+                "Compare the tables with what running them one after the other leaves.",
+            ]
         return result

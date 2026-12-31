@@ -70,6 +70,37 @@ class Sender:
             thread.join()
         return results
 
+    def together(self, requests: list[Request], head_starts: list[float]) -> list[str]:
+        """Send different requests at the same moment.
+
+        head_starts[i] is how many seconds request i waits after the
+        starting line. Trying slightly different head starts makes it more
+        likely that the requests overlap in the one way that goes wrong.
+        """
+        results = ["not sent"] * len(requests)
+        barrier = threading.Barrier(len(requests))
+
+        def worker(index: int):
+            with httpx.Client(timeout=self.timeout) as client:
+                barrier.wait()
+                if head_starts[index]:
+                    time.sleep(head_starts[index])
+                results[index] = self._send(client, requests[index])
+
+        threads = [
+            threading.Thread(target=worker, args=(i,)) for i in range(len(requests))
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        return results
+
+    def in_order(self, requests: list[Request]) -> list[str]:
+        """Send different requests one after another."""
+        with httpx.Client(timeout=self.timeout) as client:
+            return [self._send(client, request) for request in requests]
+
     def as_curl(self, request: Request) -> str:
         """The same request written as a command a person can run by hand."""
         parts = ["curl", "-X", request.method, self.base_url + request.path]

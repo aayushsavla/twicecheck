@@ -56,3 +56,20 @@ checks:
       path: /polar-13429/fixed/checkout/confirm
       json: {email: new@example.com}
     same_moment: 10
+
+  - name: "polar-14199 buggy"
+    together:
+      - method: POST
+        path: /polar-14199/buggy/members/role
+        json: {user_id: 2, role: member}
+      - method: POST
+        path: /polar-14199/transfer-ownership
+        json: {from_user: 1, to_user: 2}
+  - name: "polar-14199 fixed"
+    together:
+      - method: POST
+        path: /polar-14199/fixed/members/role
+        json: {user_id: 2, role: member}
+      - method: POST
+        path: /polar-14199/transfer-ownership
+        json: {from_user: 1, to_user: 2}

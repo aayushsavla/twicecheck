@@ -11,7 +11,7 @@ A case counts as **caught** when twicecheck reports the real bug's harm on
 the copy with the bug, and does not report that harm on the copy with the
 fix.
 
-## Results so far: 3 of 6 caught
+## Results so far: 4 of 6 caught
 
 | # | Real bug | What went wrong | Result |
 |---|----------|-----------------|--------|
@@ -19,19 +19,18 @@ fix.
 | 2 | [polarsource/polar #14370](https://github.com/polarsource/polar/pull/14370) | The code expected to lose that kind of race and tried to recover, but the failed insert had broken the database transaction, so the recovery failed too. | **Caught** |
 | 3 | [medusajs/medusa #2341](https://github.com/medusajs/medusa/pull/2341) | Two cart completions at the same moment: one created the order, the other failed, and its error handler deleted the tax lines of the cart that now had an order. | **Caught** (data loss reported). The fixed copy is still reported for a server error, because after the fix the losing request still fails. |
 | 4 | [polarsource/polar #13429](https://github.com/polarsource/polar/pull/13429) | Two checkout confirmations at the same moment both charged the card before the database stopped the second one. | **Missed.** The harm is a second card charge at an outside payment company. twicecheck only sees the database, so the buggy and fixed copies look the same to it. |
-| 5 | [polarsource/polar #14199](https://github.com/polarsource/polar/pull/14199) | Changing a member's role and transferring ownership at the same moment could leave an organisation with no owner. | **Missed (not rebuilt).** The race is between two different requests. twicecheck only sends copies of one request. |
-| 6 | [saleor/saleor #17776](https://github.com/saleor/saleor/pull/17776) | Completing a checkout and reporting a payment event at the same moment raced with each other. | **Missed (not rebuilt).** Same reason as 5. |
+| 5 | [polarsource/polar #14199](https://github.com/polarsource/polar/pull/14199) | Two different requests: changing a member's role and transferring ownership to that member at the same moment could leave an organisation with no owner. | **Caught**, by the together test, which was built because this case was first a miss. |
+| 6 | [saleor/saleor #17776](https://github.com/saleor/saleor/pull/17776) | Completing a checkout and reporting a payment event at the same moment raced with each other. | **Not rebuilt, counted as a miss.** The real fix is too tangled to copy faithfully in a small app, so there is no evidence the tool catches it. |
 
-Cases 1 to 4 are rebuilt and checked automatically. Cases 5 and 6 are
-listed from reading the real fixes; they are outside what the tool can
-test today.
+Cases 1 to 5 are rebuilt and checked automatically. Case 6 is listed
+from reading the real fix only.
 
 ## What the misses say
 
-- **Two different requests at the same moment** (cases 5 and 6) is the
-  biggest gap, and the next feature to build.
 - **Harm outside the database** (case 4) needs a stand-in for the outside
   service that counts calls.
+- **Large real fixes** (case 6) cannot be judged with small copies. The
+  honest test is running the tool against the real project.
 
 ## What building this taught the tool
 
@@ -43,6 +42,11 @@ Case 1 exposed two gaps, both now fixed:
 - It raised a false alarm on the fixed copy when the surviving row got
   ID 2 where it expected ID 1. Columns the database numbers by itself are
   now left out of comparisons.
+
+Case 5 was a miss at first, because the tool could only send copies of one
+request. That led to the together test: two different requests at the same
+moment must leave a result that one of the two one-after-the-other orders
+also gives.
 
 ## A note on timing
 
@@ -58,5 +62,5 @@ docker compose -f benchmark/docker-compose.yml up -d --build
 python benchmark/verify.py
 ```
 
-Expected last line: `8 of 8 checks matched.` (That means every rebuilt
+Expected last line: `10 of 10 checks matched.` (That means every rebuilt
 copy gave the result recorded above, including the miss in case 4.)

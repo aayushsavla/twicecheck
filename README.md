@@ -36,6 +36,7 @@ compares.
 | --- | --- | --- | --- |
 | Twice | send the request once | send it twice | the result must be the same |
 | Same moment | send N copies one by one | send N copies together | timing must not change the result |
+| Together | send two different requests one after the other, in both orders | send both at the same moment | the result must match one of the two orders |
 
 Details that make this reliable:
 
@@ -114,6 +115,11 @@ checks:
       json: {event_id: evt_1, amount: 50}
     twice: true          # this request must be safe to repeat
     same_moment: 10      # and safe when 10 arrive together
+
+  - name: role change while ownership moves
+    together:            # two different requests at the same moment
+      - {method: POST, path: /members/role, json: {user_id: 2, role: member}}
+      - {method: POST, path: /transfer-ownership, json: {from_user: 1, to_user: 2}}
 ```
 
 Then run `twicecheck run my-settings.yml`.
@@ -144,8 +150,8 @@ Add `--markdown report.md` to also write the report for a pull request comment.
 ## Planned next
 
 1. Read a code change and test only the actions it touched.
-2. Test two different requests at the same moment (the biggest gap found by the
-   [benchmark of real bugs](benchmark/README.md): 3 of 6 caught so far).
+2. Grow the [benchmark of real bugs](benchmark/README.md) (4 of 6 caught so far)
+   and run the tool against real projects, not only rebuilt copies.
 3. A GitHub App that comments on pull requests.
 
 ## Development
