@@ -46,6 +46,9 @@ class Result:
     details: list[str] = field(default_factory=list)
     reproduce: list[str] = field(default_factory=list)
     statuses: str = ""
+    # What kind of bug: "data" (the database ended up different) or
+    # "crash" (data correct, but the app answered with server errors).
+    kind: str = ""
 
 
 def _count_statuses(statuses: list[str]) -> str:
@@ -118,6 +121,7 @@ class Runner:
         problems = describe_difference(once, twice, ignore)
         if problems:
             result.verdict = BUG
+            result.kind = "data"
             result.summary = (
                 "Sending this request twice left a different result "
                 "than sending it once."
@@ -171,6 +175,7 @@ class Runner:
         result.statuses = _count_statuses(statuses)
         if problems or crashes:
             result.verdict = BUG
+            result.kind = "data" if problems else "crash"
             if problems:
                 result.summary = (
                     f"Sending {copies} copies at the same moment left a different "

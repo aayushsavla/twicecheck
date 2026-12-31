@@ -58,10 +58,7 @@ jobs:
       - name: Benchmark of real bugs must give the recorded result
         run: |
           docker compose -f benchmark/docker-compose.yml up -d --build
-          set +e
-          twicecheck run benchmark/cases.yml --wait 90 | tee bench.txt
-          set -e
-          grep -q "2 test(s): 1 bug(s) found, 1 passed, 0 could not be judged." bench.txt
+          python benchmark/verify.py
           docker compose -f benchmark/docker-compose.yml down
 
       - name: Stop the victim shop

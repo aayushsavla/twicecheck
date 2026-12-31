@@ -1,19 +1,58 @@
-# One pair of checks per real bug: the copy with the bug must be reported,
-# the copy with the fix must pass.
+# One pair of checks per real bug. See benchmark/README.md for what each
+# one should report, and benchmark/verify.py for the automatic check.
 base_url: http://localhost:8001
 database_url: postgresql://bench:bench@localhost:5433/bench
+attempts: 5
 
 checks:
-  - name: "polar #14016 (with the bug)"
+  - name: "polar-14016 buggy"
     request:
       method: POST
       path: /polar-14016/buggy/customer-meter
       json: {customer_id: 1, meter_id: 1}
     same_moment: 10
-
-  - name: "polar #14016 (with the fix)"
+  - name: "polar-14016 fixed"
     request:
       method: POST
       path: /polar-14016/fixed/customer-meter
       json: {customer_id: 1, meter_id: 1}
+    same_moment: 10
+
+  - name: "polar-14370 buggy"
+    request:
+      method: POST
+      path: /polar-14370/buggy/members
+      json: {customer_id: 1, email: member@example.com}
+    same_moment: 10
+  - name: "polar-14370 fixed"
+    request:
+      method: POST
+      path: /polar-14370/fixed/members
+      json: {customer_id: 1, email: member@example.com}
+    same_moment: 10
+
+  - name: "medusa-2341 buggy"
+    request:
+      method: POST
+      path: /medusa-2341/buggy/carts/complete
+      json: {cart_id: 1}
+    same_moment: 10
+  - name: "medusa-2341 fixed"
+    request:
+      method: POST
+      path: /medusa-2341/fixed/carts/complete
+      json: {cart_id: 1}
+    same_moment: 10
+
+  - name: "polar-13429 buggy"
+    request:
+      method: POST
+      path: /polar-13429/buggy/checkout/confirm
+      json: {email: new@example.com}
+    same_moment: 10
+  - name: "polar-13429 fixed"
+    request:
+      method: POST
+      path: /polar-13429/fixed/checkout/confirm
+      json: {email: new@example.com}
     same_moment: 10

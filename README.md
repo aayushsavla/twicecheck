@@ -144,7 +144,8 @@ Add `--markdown report.md` to also write the report for a pull request comment.
 ## Planned next
 
 1. Read a code change and test only the actions it touched.
-2. More cases in the [benchmark of real bugs](benchmark/README.md) (1 so far).
+2. Test two different requests at the same moment (the biggest gap found by the
+   [benchmark of real bugs](benchmark/README.md): 3 of 6 caught so far).
 3. A GitHub App that comments on pull requests.
 
 ## Development

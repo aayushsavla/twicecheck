@@ -1,22 +1,37 @@
 # Benchmark: real bugs from public projects
 
-Does twicecheck catch bugs that really happened? Each case here copies the
-code pattern of a real, fixed bug from a public project.
+Does twicecheck catch bugs that really happened? Each case here comes
+from a real, fixed bug in a public project.
 
-**These are rebuilt copies, not the original projects running.** Each case
-is a small app with two addresses: one with the code pattern from before
-the real fix, one with the pattern from after it. A case counts as
-**caught** only when twicecheck reports the copy with the bug and passes
-the copy with the fix.
+**These are rebuilt copies, not the original projects running.** Each
+rebuilt case is a small app with two addresses: one with the code pattern
+from before the real fix, one with the pattern from after it.
 
-## Results so far
+A case counts as **caught** when twicecheck reports the real bug's harm on
+the copy with the bug, and does not report that harm on the copy with the
+fix.
 
-| # | Real bug | What went wrong | Caught? |
-|---|----------|-----------------|---------|
-| 1 | [polarsource/polar #14016](https://github.com/polarsource/polar/pull/14016) | Two requests at the same moment both saw "no row yet" and both inserted. A database rule stopped the duplicate, but the losing request failed with a raw error. | Yes |
+## Results so far: 3 of 6 caught
 
-**1 of 1 caught.** More cases are being added. Misses will be listed here
-too, with the reason.
+| # | Real bug | What went wrong | Result |
+|---|----------|-----------------|--------|
+| 1 | [polarsource/polar #14016](https://github.com/polarsource/polar/pull/14016) | Two requests at the same moment both saw "no row yet" and both inserted. A database rule stopped the duplicate, but the losing request failed with a raw error. | **Caught** |
+| 2 | [polarsource/polar #14370](https://github.com/polarsource/polar/pull/14370) | The code expected to lose that kind of race and tried to recover, but the failed insert had broken the database transaction, so the recovery failed too. | **Caught** |
+| 3 | [medusajs/medusa #2341](https://github.com/medusajs/medusa/pull/2341) | Two cart completions at the same moment: one created the order, the other failed, and its error handler deleted the tax lines of the cart that now had an order. | **Caught** (data loss reported). The fixed copy is still reported for a server error, because after the fix the losing request still fails. |
+| 4 | [polarsource/polar #13429](https://github.com/polarsource/polar/pull/13429) | Two checkout confirmations at the same moment both charged the card before the database stopped the second one. | **Missed.** The harm is a second card charge at an outside payment company. twicecheck only sees the database, so the buggy and fixed copies look the same to it. |
+| 5 | [polarsource/polar #14199](https://github.com/polarsource/polar/pull/14199) | Changing a member's role and transferring ownership at the same moment could leave an organisation with no owner. | **Missed (not rebuilt).** The race is between two different requests. twicecheck only sends copies of one request. |
+| 6 | [saleor/saleor #17776](https://github.com/saleor/saleor/pull/17776) | Completing a checkout and reporting a payment event at the same moment raced with each other. | **Missed (not rebuilt).** Same reason as 5. |
+
+Cases 1 to 4 are rebuilt and checked automatically. Cases 5 and 6 are
+listed from reading the real fixes; they are outside what the tool can
+test today.
+
+## What the misses say
+
+- **Two different requests at the same moment** (cases 5 and 6) is the
+  biggest gap, and the next feature to build.
+- **Harm outside the database** (case 4) needs a stand-in for the outside
+  service that counts calls.
 
 ## What building this taught the tool
 
@@ -33,7 +48,8 @@ Case 1 exposed two gaps, both now fixed:
 
 ```bash
 docker compose -f benchmark/docker-compose.yml up -d --build
-twicecheck run benchmark/cases.yml --wait 90
+python benchmark/verify.py
 ```
 
-Expected last line: `2 test(s): 1 bug(s) found, 1 passed, 0 could not be judged.`
+Expected last line: `8 of 8 checks matched.` (That means every rebuilt
+copy gave the result recorded above, including the miss in case 4.)

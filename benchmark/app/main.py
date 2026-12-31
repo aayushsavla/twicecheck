@@ -31,6 +31,32 @@ CREATE TABLE IF NOT EXISTS customer_meters (
     meter_id INTEGER NOT NULL,
     UNIQUE (customer_id, meter_id)
 );
+CREATE TABLE IF NOT EXISTS members (
+    id SERIAL PRIMARY KEY,
+    customer_id INTEGER NOT NULL,
+    email TEXT NOT NULL,
+    UNIQUE (customer_id, email)
+);
+CREATE TABLE IF NOT EXISTS customers (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS orders (
+    id SERIAL PRIMARY KEY,
+    cart_id INTEGER NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS cart_tax_lines (
+    id SERIAL PRIMARY KEY,
+    cart_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL
+);
+"""
+
+# Cart 1 starts with two tax lines and no order (used by the Medusa case).
+SEED = """
+INSERT INTO cart_tax_lines (cart_id, amount)
+SELECT 1, amount FROM (VALUES (120), (80)) AS seed(amount)
+WHERE NOT EXISTS (SELECT 1 FROM cart_tax_lines);
 """
 
 
@@ -40,6 +66,7 @@ async def lifespan(app):
         try:
             with connect() as conn:
                 conn.execute(SCHEMA)
+                conn.execute(SEED)
             break
         except psycopg.OperationalError:
             time.sleep(1)
@@ -101,3 +128,153 @@ def polar_14016_fixed(use: MeterUse):
                     FIND_METER, (use.customer_id, use.meter_id)
                 ).fetchone()
         return {"customer_meter_id": row[0]}
+
+
+# ----------------------------------------------------------------------
+# Case 2: polarsource/polar #14370
+# "guard against poisoned session in concurrent member creation race"
+#
+# The real code already expected to lose this race: it caught the unique
+# rule error and looked the existing member up again. But the failed
+# insert had left the database transaction broken, so that second lookup
+# failed too. The fix runs the insert inside a savepoint.
+# ----------------------------------------------------------------------
+
+
+class NewMember(BaseModel):
+    customer_id: int
+    email: str
+
+
+FIND_MEMBER = "SELECT id FROM members WHERE customer_id = %s AND email = %s"
+ADD_MEMBER = "INSERT INTO members (customer_id, email) VALUES (%s, %s) RETURNING id"
+
+
+@app.post("/polar-14370/buggy/members")
+def polar_14370_buggy(member: NewMember):
+    key = (member.customer_id, member.email)
+    with connect() as conn:
+        row = conn.execute(FIND_MEMBER, key).fetchone()
+        if row is None:
+            try:
+                row = conn.execute(ADD_MEMBER, key).fetchone()
+            except UniqueViolation:
+                # Meant to recover, but the transaction is already broken.
+                row = conn.execute(FIND_MEMBER, key).fetchone()
+        return {"member_id": row[0]}
+
+
+@app.post("/polar-14370/fixed/members")
+def polar_14370_fixed(member: NewMember):
+    key = (member.customer_id, member.email)
+    with connect() as conn:
+        row = conn.execute(FIND_MEMBER, key).fetchone()
+        if row is None:
+            try:
+                with conn.transaction():  # the fix: a savepoint
+                    row = conn.execute(ADD_MEMBER, key).fetchone()
+            except UniqueViolation:
+                row = conn.execute(FIND_MEMBER, key).fetchone()
+        return {"member_id": row[0]}
+
+
+# ----------------------------------------------------------------------
+# Case 3: medusajs/medusa #2341
+# "Race condition in cart completion strategy"
+#
+# When completing a cart failed, the error handler deleted the cart's tax
+# lines. Two completions at the same moment: one creates the order, the
+# other fails, and its error handler deleted the tax lines of a cart that
+# now had an order. The fix only deletes them when no order exists.
+# The failing request still gets an error after the fix.
+# ----------------------------------------------------------------------
+
+
+class CartComplete(BaseModel):
+    cart_id: int
+
+
+def _complete_cart(cart_id: int, check_for_order_before_cleanup: bool):
+    try:
+        with connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM orders WHERE cart_id = %s", (cart_id,)
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "INSERT INTO orders (cart_id) VALUES (%s) RETURNING id", (cart_id,)
+                ).fetchone()
+            return {"order_id": row[0]}
+    except Exception:
+        with connect() as conn:
+            order_exists = False
+            if check_for_order_before_cleanup:
+                order_exists = (
+                    conn.execute(
+                        "SELECT 1 FROM orders WHERE cart_id = %s", (cart_id,)
+                    ).fetchone()
+                    is not None
+                )
+            if not order_exists:
+                conn.execute("DELETE FROM cart_tax_lines WHERE cart_id = %s", (cart_id,))
+        raise
+
+
+@app.post("/medusa-2341/buggy/carts/complete")
+def medusa_2341_buggy(cart: CartComplete):
+    return _complete_cart(cart.cart_id, check_for_order_before_cleanup=False)
+
+
+@app.post("/medusa-2341/fixed/carts/complete")
+def medusa_2341_fixed(cart: CartComplete):
+    return _complete_cart(cart.cart_id, check_for_order_before_cleanup=True)
+
+
+# ----------------------------------------------------------------------
+# Case 4: polarsource/polar #13429
+# "flush new customer before charging card to prevent duplicate-email race"
+#
+# The new customer row was not written until after the card was charged.
+# Two confirmations at the same moment both charged the card; then one
+# failed on the unique email rule. The fix writes the row first, so the
+# loser fails before any charge.
+#
+# The card charge happens at an outside payment company, not in the
+# database. Here a simple in-memory list stands in for it.
+# ----------------------------------------------------------------------
+
+CHARGES: list[str] = []
+
+
+class Confirm(BaseModel):
+    email: str
+
+
+FIND_CUSTOMER = "SELECT id FROM customers WHERE email = %s"
+ADD_CUSTOMER = "INSERT INTO customers (email) VALUES (%s) RETURNING id"
+
+
+@app.post("/polar-13429/buggy/checkout/confirm")
+def polar_13429_buggy(confirm: Confirm):
+    with connect() as conn:
+        if conn.execute(FIND_CUSTOMER, (confirm.email,)).fetchone():
+            return {"status": "already confirmed"}
+        CHARGES.append(confirm.email)  # card charged first
+        conn.execute(ADD_CUSTOMER, (confirm.email,))  # row written after
+        return {"status": "confirmed"}
+
+
+@app.post("/polar-13429/fixed/checkout/confirm")
+def polar_13429_fixed(confirm: Confirm):
+    with connect() as conn:
+        if conn.execute(FIND_CUSTOMER, (confirm.email,)).fetchone():
+            return {"status": "already confirmed"}
+        conn.execute(ADD_CUSTOMER, (confirm.email,))  # the fix: row first
+        CHARGES.append(confirm.email)
+        return {"status": "confirmed"}
+
+
+@app.get("/polar-13429/charges")
+def polar_13429_charges():
+    """How many times the card was charged (the tool cannot see this)."""
+    return {"charges": len(CHARGES)}
