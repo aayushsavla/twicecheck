@@ -1,0 +1,20 @@
+# The benchmark app and its own database.
+# Ports differ from the victim shop so both can run at the same time.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: bench
+      POSTGRES_PASSWORD: bench
+      POSTGRES_DB: bench
+    ports:
+      - "5433:5432"
+
+  bench:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://bench:bench@db:5432/bench
+    ports:
+      - "8001:8000"
+    depends_on:
+      - db

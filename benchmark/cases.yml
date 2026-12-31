@@ -1,0 +1,19 @@
+# One pair of checks per real bug: the copy with the bug must be reported,
+# the copy with the fix must pass.
+base_url: http://localhost:8001
+database_url: postgresql://bench:bench@localhost:5433/bench
+
+checks:
+  - name: "polar #14016 (with the bug)"
+    request:
+      method: POST
+      path: /polar-14016/buggy/customer-meter
+      json: {customer_id: 1, meter_id: 1}
+    same_moment: 10
+
+  - name: "polar #14016 (with the fix)"
+    request:
+      method: POST
+      path: /polar-14016/fixed/customer-meter
+      json: {customer_id: 1, meter_id: 1}
+    same_moment: 10

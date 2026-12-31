@@ -61,3 +61,17 @@ def test_unstable_normal_runs_cannot_be_judged():
     second_run = {"orders": [order(1), order(2)]}
     with pytest.raises(DatabaseError):
         find_changing_columns(first_run, second_run)
+
+
+def test_server_errors_are_counted_as_crashes():
+    from twicecheck.checks import count_crashes
+
+    assert count_crashes(["200", "500", "503", "409", "timeout"]) == 2
+    assert count_crashes(["200", "201"]) == 0
+
+
+def test_ignore_lists_are_combined():
+    from twicecheck.database import merge_ignored
+
+    merged = merge_ignored({"orders": {"created_at"}}, {"orders": {"id"}, "items": {"id"}})
+    assert merged == {"orders": {"created_at", "id"}, "items": {"id"}}

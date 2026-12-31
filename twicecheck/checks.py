@@ -23,7 +23,13 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .config import Check, Config
-from .database import Database, DatabaseError, describe_difference, find_changing_columns
+from .database import (
+    Database,
+    DatabaseError,
+    describe_difference,
+    find_changing_columns,
+    merge_ignored,
+)
 from .sender import Sender
 
 PASS = "pass"
@@ -46,6 +52,11 @@ def _count_statuses(statuses: list[str]) -> str:
     """Turn ['200', '200', '500'] into '2 x 200, 1 x 500'."""
     counted = Counter(statuses)
     return ", ".join(f"{n} x {status}" for status, n in sorted(counted.items()))
+
+
+def count_crashes(statuses: list[str]) -> int:
+    """How many answers were server errors (500 to 599)."""
+    return sum(1 for status in statuses if len(status) == 3 and status.startswith("5"))
 
 
 class Runner:
@@ -91,7 +102,10 @@ class Runner:
             _, once_again = self._run_from_clean(
                 lambda: self.sender.one_by_one(request, 1)
             )
-            ignore = find_changing_columns(once, once_again)
+            ignore = merge_ignored(
+                find_changing_columns(once, once_again),
+                self.db.auto_numbered_columns(),
+            )
 
             statuses, twice = self._run_from_clean(
                 lambda: self.sender.one_by_one(request, 2)
@@ -125,13 +139,16 @@ class Runner:
         request, copies = check.request, check.same_moment
         result = Result(check.name, "same moment", PASS, "")
         try:
-            _, in_turn = self._run_from_clean(
+            in_turn_statuses, in_turn = self._run_from_clean(
                 lambda: self.sender.one_by_one(request, copies)
             )
             _, in_turn_again = self._run_from_clean(
                 lambda: self.sender.one_by_one(request, copies)
             )
-            ignore = find_changing_columns(in_turn, in_turn_again)
+            ignore = merge_ignored(
+                find_changing_columns(in_turn, in_turn_again),
+                self.db.auto_numbered_columns(),
+            )
 
             # Timing bugs do not show on every try, so try a few times and
             # stop at the first one that goes wrong.
@@ -140,19 +157,39 @@ class Runner:
                     lambda: self.sender.same_moment(request, copies)
                 )
                 problems = describe_difference(in_turn, together, ignore)
-                if problems:
+                # The app falling over only under same-moment load is a bug
+                # too, even when a database rule kept the data correct.
+                crashes = 0
+                if count_crashes(in_turn_statuses) == 0:
+                    crashes = count_crashes(statuses)
+                if problems or crashes:
                     break
         except DatabaseError as error:
             result.verdict, result.summary = UNSURE, str(error)
             return result
 
         result.statuses = _count_statuses(statuses)
-        if problems:
+        if problems or crashes:
             result.verdict = BUG
-            result.summary = (
-                f"Sending {copies} copies at the same moment left a different "
-                f"result than sending them one by one (seen on try {attempt})."
-            )
+            if problems:
+                result.summary = (
+                    f"Sending {copies} copies at the same moment left a different "
+                    f"result than sending them one by one (seen on try {attempt})."
+                )
+            else:
+                result.summary = (
+                    f"The app failed with a server error on {crashes} of {copies} "
+                    f"copies sent at the same moment (seen on try {attempt}). "
+                    "One by one, every copy succeeded."
+                )
+                problems = [
+                    "The database ended up correct, so a database rule probably "
+                    "stopped the damage, but the app did not handle losing the race."
+                ]
+            if problems and crashes and result.summary.startswith("Sending"):
+                problems = problems + [
+                    f"{crashes} of {copies} copies also got a server error."
+                ]
             result.details = problems
             result.reproduce = [
                 "Start from a clean database.",

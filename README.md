@@ -130,7 +130,10 @@ Add `--markdown report.md` to also write the report for a pull request comment.
 - Works with apps that use a Postgres database.
 - Needs a test database where the user is a superuser (the default in the
   official Postgres Docker image). Never point it at a production database.
-- Only sees changes in the database. Emails sent, files written and calls
+- Self-numbered ID columns are left out of comparisons, because their
+  values depend on arrival order.
+- Only sees changes in the database (plus server errors under same-moment
+  load). Emails sent, files written and calls
   to other services are not checked.
 - `scan` uses made-up sample data. Actions that need real data (an existing
   order ID, a logged-in user) are skipped and reported; list those in a
@@ -141,7 +144,7 @@ Add `--markdown report.md` to also write the report for a pull request comment.
 ## Planned next
 
 1. Read a code change and test only the actions it touched.
-2. A set of real past bugs from public projects, with the share this tool catches.
+2. More cases in the [benchmark of real bugs](benchmark/README.md) (1 so far).
 3. A GitHub App that comments on pull requests.
 
 ## Development

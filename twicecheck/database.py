@@ -85,6 +85,8 @@ class Database:
     def restore_backup(self):
         """Put every table and counter back to how save_backup found them."""
         tables = self.table_names()
+        if not tables:
+            return  # nothing was backed up, so there is nothing to put back
         backup = sql.Identifier(BACKUP_SCHEMA)
         schema = sql.Identifier(self.schema)
         try:
@@ -142,6 +144,46 @@ class Database:
     # Snapshots
     # ------------------------------------------------------------------
 
+    def auto_numbered_columns(self) -> dict[str, set[str]]:
+        """Columns the database numbers by itself (1, 2, 3, ...), per table.
+
+        Their values depend on which request happened to arrive first, and a
+        failed insert still uses up a number. So a different number is not a
+        bug by itself, and these columns are left out of comparisons. Columns
+        that point at such a column in another table are left out too.
+        """
+        found: dict[str, set[str]] = {}
+        try:
+            with self._connect() as conn:
+                numbered = conn.execute(
+                    "SELECT table_name, column_name FROM information_schema.columns "
+                    "WHERE table_schema = %s AND (column_default LIKE 'nextval(%%' "
+                    "OR is_identity = 'YES')",
+                    (self.schema,),
+                ).fetchall()
+                links = conn.execute(
+                    "SELECT kcu.table_name, kcu.column_name, "
+                    "       ccu.table_name, ccu.column_name "
+                    "FROM information_schema.table_constraints tc "
+                    "JOIN information_schema.key_column_usage kcu "
+                    "  ON tc.constraint_name = kcu.constraint_name "
+                    " AND tc.table_schema = kcu.table_schema "
+                    "JOIN information_schema.constraint_column_usage ccu "
+                    "  ON tc.constraint_name = ccu.constraint_name "
+                    " AND tc.table_schema = ccu.table_schema "
+                    "WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = %s",
+                    (self.schema,),
+                ).fetchall()
+        except psycopg.Error as error:
+            raise DatabaseError(f"Could not read the table layout: {error}")
+
+        for table, column in numbered:
+            found.setdefault(table, set()).add(column)
+        for table, column, target_table, target_column in links:
+            if target_column in found.get(target_table, set()):
+                found.setdefault(table, set()).add(column)
+        return found
+
     def take_snapshot(self) -> Snapshot:
         """Read every row of every table. All values are turned into text."""
         snapshot: Snapshot = {}
@@ -192,6 +234,15 @@ def find_changing_columns(first: Snapshot, second: Snapshot) -> dict[str, set[st
             if values_a != values_b:
                 changing.setdefault(table, set()).add(column)
     return changing
+
+
+def merge_ignored(*groups: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Combine several 'columns to ignore' lists into one."""
+    merged: dict[str, set[str]] = {}
+    for group in groups:
+        for table, columns in group.items():
+            merged.setdefault(table, set()).update(columns)
+    return merged
 
 
 def _stable_rows(rows: list[dict], ignore: set[str]) -> Counter:
