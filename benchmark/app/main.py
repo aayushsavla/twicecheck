@@ -11,7 +11,7 @@ import time
 from contextlib import asynccontextmanager
 
 import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel
 
@@ -50,6 +50,36 @@ CREATE TABLE IF NOT EXISTS cart_tax_lines (
     cart_id INTEGER NOT NULL,
     amount INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reset_tokens (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS accounts (
+    user_id INTEGER PRIMARY KEY,
+    password TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inventory_levels (
+    item_id INTEGER PRIMARY KEY,
+    stocked_quantity INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS checkouts (
+    id INTEGER PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS checkout_lines (
+    id SERIAL PRIMARY KEY,
+    checkout_id INTEGER NOT NULL,
+    variant_id INTEGER NOT NULL,
+    quantity INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS statuses (
+    id SERIAL PRIMARY KEY,
+    account_id INTEGER NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key TEXT PRIMARY KEY,
+    status_id INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS org_members (
     user_id INTEGER PRIMARY KEY,
     role TEXT NOT NULL
@@ -65,6 +95,15 @@ WHERE NOT EXISTS (SELECT 1 FROM cart_tax_lines);
 INSERT INTO org_members (user_id, role)
 SELECT * FROM (VALUES (1, 'owner'), (2, 'admin')) AS seed(user_id, role)
 WHERE NOT EXISTS (SELECT 1 FROM org_members);
+
+INSERT INTO accounts (user_id, password)
+SELECT 1, 'old-password' WHERE NOT EXISTS (SELECT 1 FROM accounts);
+INSERT INTO reset_tokens (token, user_id)
+SELECT 'reset-abc', 1 WHERE NOT EXISTS (SELECT 1 FROM reset_tokens);
+INSERT INTO inventory_levels (item_id, stocked_quantity)
+SELECT 1, 100 WHERE NOT EXISTS (SELECT 1 FROM inventory_levels);
+INSERT INTO checkouts (id)
+SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM checkouts);
 """
 
 
@@ -367,3 +406,190 @@ def polar_14199_transfer(transfer: Transfer):
             (transfer.from_user,),
         )
         return {"owner": transfer.to_user}
+
+
+# ----------------------------------------------------------------------
+# Case 7: medusajs/medusa #18033
+# "accept a password reset token ... only once when used concurrently"
+#
+# A reset token must work once. The code read the token, then deleted it.
+# Requests at the same moment all read it before any deleted it, so all
+# of them were accepted. The fix accepts only the request whose delete
+# actually removed the row. (Original is TypeScript; rebuilt in Python.)
+# ----------------------------------------------------------------------
+
+
+class ResetPassword(BaseModel):
+    token: str
+    new_password: str
+
+
+def _reset_password(reset: ResetPassword, must_win_the_delete: bool):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT user_id FROM reset_tokens WHERE token = %s", (reset.token,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(401, "invalid token")
+        deleted = conn.execute(
+            "DELETE FROM reset_tokens WHERE token = %s", (reset.token,)
+        ).rowcount
+        if must_win_the_delete and deleted == 0:
+            raise HTTPException(401, "invalid token")
+        conn.execute(
+            "UPDATE accounts SET password = %s WHERE user_id = %s",
+            (reset.new_password, row[0]),
+        )
+        return {"user_id": row[0]}
+
+
+@app.post("/medusa-18033/buggy/reset-password")
+def medusa_18033_buggy(reset: ResetPassword):
+    return _reset_password(reset, must_win_the_delete=False)
+
+
+@app.post("/medusa-18033/fixed/reset-password")
+def medusa_18033_fixed(reset: ResetPassword):
+    return _reset_password(reset, must_win_the_delete=True)
+
+
+# ----------------------------------------------------------------------
+# Case 8: medusajs/medusa #18597
+# "don't lose stock updates on concurrent adjustInventory calls"
+#
+# The code read the stock number, added the adjustment, and wrote the
+# result back. Two adjustments at the same moment both read the same
+# number, so one update was lost. The fix locks the row before reading.
+# (Original is TypeScript; rebuilt in Python.)
+# ----------------------------------------------------------------------
+
+
+class Adjust(BaseModel):
+    item_id: int
+    adjustment: int
+
+
+def _adjust(adjust: Adjust, lock_first: bool):
+    with connect() as conn:
+        query = "SELECT stocked_quantity FROM inventory_levels WHERE item_id = %s"
+        if lock_first:
+            query += " FOR UPDATE"
+        current = conn.execute(query, (adjust.item_id,)).fetchone()[0]
+        new_quantity = current + adjust.adjustment
+        conn.execute(
+            "UPDATE inventory_levels SET stocked_quantity = %s WHERE item_id = %s",
+            (new_quantity, adjust.item_id),
+        )
+        return {"stocked_quantity": new_quantity}
+
+
+@app.post("/medusa-18597/buggy/inventory/adjust")
+def medusa_18597_buggy(adjust: Adjust):
+    return _adjust(adjust, lock_first=False)
+
+
+@app.post("/medusa-18597/fixed/inventory/adjust")
+def medusa_18597_fixed(adjust: Adjust):
+    return _adjust(adjust, lock_first=True)
+
+
+# ----------------------------------------------------------------------
+# Case 9: saleor/saleor #19889
+# "Fix duplicate checkout line created by concurrent adds of the same
+# variant"
+#
+# The code looked for an existing line for the product BEFORE taking the
+# checkout lock. Two adds at the same moment both saw no line, waited for
+# the lock in turn, and each inserted its own line. The fix looks again
+# after the lock is held. (Original is Django; rebuilt in plain Python.)
+# ----------------------------------------------------------------------
+
+
+class AddLine(BaseModel):
+    checkout_id: int
+    variant_id: int
+    quantity: int
+
+
+FIND_LINE = "SELECT id FROM checkout_lines WHERE checkout_id = %s AND variant_id = %s"
+
+
+def _add_line(add: AddLine, look_again_after_lock: bool):
+    key = (add.checkout_id, add.variant_id)
+    with connect() as conn:
+        line = conn.execute(FIND_LINE, key).fetchone()
+        conn.execute("SELECT id FROM checkouts WHERE id = %s FOR UPDATE", (key[0],))
+        if look_again_after_lock:
+            line = conn.execute(FIND_LINE, key).fetchone()
+        if line:
+            conn.execute(
+                "UPDATE checkout_lines SET quantity = quantity + %s WHERE id = %s",
+                (add.quantity, line[0]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO checkout_lines (checkout_id, variant_id, quantity) "
+                "VALUES (%s, %s, %s)",
+                (*key, add.quantity),
+            )
+        return {"ok": True}
+
+
+@app.post("/saleor-19889/buggy/checkout/lines")
+def saleor_19889_buggy(add: AddLine):
+    return _add_line(add, look_again_after_lock=False)
+
+
+@app.post("/saleor-19889/fixed/checkout/lines")
+def saleor_19889_fixed(add: AddLine):
+    return _add_line(add, look_again_after_lock=True)
+
+
+# ----------------------------------------------------------------------
+# Case 10: mastodon/mastodon #37879
+# "Fix race condition when processing statuses twice with the same
+# idempotency key"
+#
+# The code checked whether the key had been seen, created the post, and
+# only then saved the key. Two requests with the same key at the same
+# moment both passed the check and both created a post. The fix holds a
+# lock on the key around the check and the save.
+# (Original is Ruby and keeps keys in Redis; rebuilt in Python with a
+# database table for the keys and a database lock.)
+# ----------------------------------------------------------------------
+
+
+class NewStatus(BaseModel):
+    account_id: int
+    text: str
+
+
+def _post_status(status: NewStatus, key: str, lock_the_key: bool):
+    with connect() as conn:
+        if lock_the_key:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
+        seen = conn.execute(
+            "SELECT status_id FROM idempotency_keys WHERE key = %s", (key,)
+        ).fetchone()
+        if seen:
+            return {"status_id": seen[0]}
+        status_id = conn.execute(
+            "INSERT INTO statuses (account_id, text) VALUES (%s, %s) RETURNING id",
+            (status.account_id, status.text),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO idempotency_keys (key, status_id) VALUES (%s, %s) "
+            "ON CONFLICT (key) DO UPDATE SET status_id = EXCLUDED.status_id",
+            (key, status_id),
+        )
+        return {"status_id": status_id}
+
+
+@app.post("/mastodon-37879/buggy/statuses")
+def mastodon_37879_buggy(status: NewStatus, idempotency_key: str = Header()):
+    return _post_status(status, idempotency_key, lock_the_key=False)
+
+
+@app.post("/mastodon-37879/fixed/statuses")
+def mastodon_37879_fixed(status: NewStatus, idempotency_key: str = Header()):
+    return _post_status(status, idempotency_key, lock_the_key=True)

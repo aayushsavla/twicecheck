@@ -66,6 +66,11 @@ def count_crashes(statuses: list[str]) -> int:
     return sum(1 for status in statuses if len(status) == 3 and status.startswith("5"))
 
 
+def count_successes(statuses: list[str]) -> int:
+    """How many answers were a success (200 to 299)."""
+    return sum(1 for status in statuses if len(status) == 3 and status.startswith("2"))
+
+
 class Runner:
     def __init__(self, config: Config, database: Database, sender: Sender):
         self.config = config
@@ -78,17 +83,18 @@ class Runner:
         statuses = action()
         return statuses, self.db.take_snapshot()
 
-    def probe(self, request) -> tuple[str, bool]:
+    def probe(self, request) -> tuple[str, set[str]]:
         """Send the request once from a clean start.
 
-        Returns the app's answer and whether anything in the database
-        changed. Used by 'scan' to decide if a request is worth testing.
+        Returns the app's answer and the names of the tables it changed.
+        Used by 'scan' to decide if a request is worth testing, and which
+        requests touch the same data.
         """
         self.db.restore_backup()
         before = self.db.take_snapshot()
         status = self.sender.one_by_one(request, 1)[0]
         after = self.db.take_snapshot()
-        changed = bool(describe_difference(before, after, ignore={}))
+        changed = {table for table in after if before.get(table) != after[table]}
         return status, changed
 
     def run(self, check: Check) -> list[Result]:
@@ -172,13 +178,38 @@ class Runner:
                 crashes = 0
                 if count_crashes(in_turn_statuses) == 0:
                     crashes = count_crashes(statuses)
-                if problems or crashes:
+                # Identical requests cannot overtake each other, so the app
+                # may refuse more of them under load, but it must never
+                # accept more of them than it does one by one.
+                allowed = count_successes(in_turn_statuses)
+                extra = max(0, count_successes(statuses) - allowed)
+                if problems or crashes or extra:
                     break
         except DatabaseError as error:
             result.verdict, result.summary = UNSURE, str(error)
             return result
 
         result.statuses = _count_statuses(statuses)
+        if extra and not problems:
+            result.verdict, result.kind = BUG, "accepted"
+            result.summary = (
+                f"The app accepted {allowed + extra} of {copies} copies sent at the "
+                f"same moment, but only {allowed} when they are sent one by one "
+                f"(seen on try {attempt})."
+            )
+            result.details = [
+                "Something meant to work a limited number of times worked more "
+                "often. The database ended up the same only because every copy "
+                "carried the same data."
+            ]
+            result.reproduce = [
+                "Start from a clean database.",
+                f"Run this command {copies} times at the same moment "
+                "(for example, in a shell loop ending each with '&'):",
+                "    " + self.sender.as_curl(request),
+                "Count how many succeed, and compare with running them one by one.",
+            ]
+            return result
         if problems or crashes:
             result.verdict = BUG
             result.kind = "data" if problems else "crash"

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import sys
 from pathlib import Path
@@ -121,6 +122,7 @@ def scan_command(args) -> int:
 
         # Try each action once. Keep the ones the app accepts and that
         # really change the database.
+        touched: dict[str, set[str]] = {}
         for candidate in candidates:
             status, changed = runner.probe(candidate.request)
             if not status.startswith("2"):
@@ -130,6 +132,7 @@ def scan_command(args) -> int:
             elif not changed:
                 skipped.append(f"{candidate.name}: it did not change the database")
             else:
+                touched[candidate.name] = changed
                 config.checks.append(
                     Check(
                         name=candidate.name,
@@ -138,6 +141,27 @@ def scan_command(args) -> int:
                         same_moment=args.same_moment,
                     )
                 )
+
+        # Two different actions that change the same table can get in each
+        # other's way, so test those pairs together.
+        singles = list(config.checks)
+        pairs_left_out = 0
+        for first, second in itertools.combinations(singles, 2):
+            if not touched[first.name] & touched[second.name]:
+                continue
+            if sum(1 for check in config.checks if check.together) >= args.max_pairs:
+                pairs_left_out += 1
+                continue
+            config.checks.append(
+                Check(
+                    name=f"{first.name} + {second.name}",
+                    together=[first.request, second.request],
+                )
+            )
+        if pairs_left_out:
+            skipped.append(
+                f"{pairs_left_out} more pair(s) of actions: over the --max-pairs limit"
+            )
 
         _print_scan_plan(candidates, config.checks, skipped)
 
@@ -164,6 +188,8 @@ def _print_scan_plan(candidates, checks: list[Check], skipped: list[str]):
         print(f"Testing {len(checks)}:")
         for check in checks:
             tests = []
+            if check.together:
+                tests.append("together")
             if check.twice:
                 tests.append("twice")
             if check.same_moment >= 2:
@@ -175,7 +201,7 @@ def _print_scan_plan(candidates, checks: list[Check], skipped: list[str]):
         for line in skipped:
             print(f"  {line}")
         print()
-    not_repeated = [c.name for c in checks if not c.twice]
+    not_repeated = [c.name for c in checks if not c.twice and not c.together]
     if not_repeated:
         print(
             "The twice test was not run on these, because they may be meant to do\n"
@@ -186,24 +212,38 @@ def _print_scan_plan(candidates, checks: list[Check], skipped: list[str]):
         print()
 
 
+def _request_as_dict(request) -> dict:
+    data = {"method": request.method, "path": request.path}
+    if request.json is not None:
+        data["json"] = request.json
+    if request.headers:
+        data["headers"] = request.headers
+    return data
+
+
 def _write_settings_file(config: Config, path: str):
+    checks = []
+    for check in config.checks:
+        if check.together:
+            checks.append(
+                {
+                    "name": check.name,
+                    "together": [_request_as_dict(r) for r in check.together],
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "name": check.name,
+                    "request": _request_as_dict(check.request),
+                    "twice": check.twice,
+                    "same_moment": check.same_moment,
+                }
+            )
     data = {
         "base_url": config.base_url,
         "database_url": config.database_url,
-        "checks": [
-            {
-                "name": check.name,
-                "request": {
-                    "method": check.request.method,
-                    "path": check.request.path,
-                    **({"json": check.request.json} if check.request.json is not None else {}),
-                    **({"headers": check.request.headers} if check.request.headers else {}),
-                },
-                "twice": check.twice,
-                "same_moment": check.same_moment,
-            }
-            for check in config.checks
-        ],
+        "checks": checks,
     }
     Path(path).write_text(yaml.safe_dump(data, sort_keys=False))
 
@@ -254,6 +294,12 @@ def main(argv: list[str] | None = None) -> int:
         "--twice-all",
         action="store_true",
         help="run the twice test on every action, not only the ones that look repeatable",
+    )
+    scan.add_argument(
+        "--max-pairs",
+        type=int,
+        default=10,
+        help="most pairs of different actions to test together (default 10, 0 = none)",
     )
     scan.add_argument("--exclude", metavar="REGEX", help="skip addresses matching this pattern")
     scan.add_argument("--write", metavar="FILE", help="save the checks it built to a settings file")

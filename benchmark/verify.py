@@ -16,7 +16,8 @@ from twicecheck.database import Database
 from twicecheck.sender import Sender
 
 # What each check should report: "pass", "data" (database ended up
-# different) or "crash" (server errors only under same-moment load).
+# different), "crash" (server errors only under same-moment load) or
+# "accepted" (more copies succeeded together than one by one).
 EXPECTED = {
     "polar-14016 buggy": "crash",
     "polar-14016 fixed": "pass",
@@ -28,6 +29,14 @@ EXPECTED = {
     "polar-13429 fixed": "crash",
     "polar-14199 buggy": "data",
     "polar-14199 fixed": "pass",
+    "medusa-18033 buggy": "accepted",
+    "medusa-18033 fixed": "pass",
+    "medusa-18597 buggy": "data",
+    "medusa-18597 fixed": "pass",
+    "saleor-19889 buggy": "data",
+    "saleor-19889 fixed": "pass",
+    "mastodon-37879 buggy": "data",
+    "mastodon-37879 fixed": "pass",
 }
 
 
@@ -49,7 +58,7 @@ def main() -> int:
             expected = EXPECTED[check.name]
             mark = "ok   " if got == expected else "WRONG"
             wrong += got != expected
-            print(f"{mark} {check.name:20} expected {expected:6} got {got:6} ({result.statuses})")
+            print(f"{mark} {check.name:22} expected {expected:8} got {got:8} ({result.statuses})")
     finally:
         database.restore_backup()
         database.drop_backup()

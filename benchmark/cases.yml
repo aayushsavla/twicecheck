@@ -73,3 +73,61 @@ checks:
       - method: POST
         path: /polar-14199/transfer-ownership
         json: {from_user: 1, to_user: 2}
+
+  - name: "medusa-18033 buggy"
+    request:
+      method: POST
+      path: /medusa-18033/buggy/reset-password
+      json: {token: reset-abc, new_password: new-password}
+    same_moment: 10
+
+  - name: "medusa-18033 fixed"
+    request:
+      method: POST
+      path: /medusa-18033/fixed/reset-password
+      json: {token: reset-abc, new_password: new-password}
+    same_moment: 10
+
+  - name: "medusa-18597 buggy"
+    request:
+      method: POST
+      path: /medusa-18597/buggy/inventory/adjust
+      json: {item_id: 1, adjustment: 1}
+    same_moment: 10
+
+  - name: "medusa-18597 fixed"
+    request:
+      method: POST
+      path: /medusa-18597/fixed/inventory/adjust
+      json: {item_id: 1, adjustment: 1}
+    same_moment: 10
+
+  - name: "saleor-19889 buggy"
+    request:
+      method: POST
+      path: /saleor-19889/buggy/checkout/lines
+      json: {checkout_id: 1, variant_id: 7, quantity: 1}
+    same_moment: 10
+
+  - name: "saleor-19889 fixed"
+    request:
+      method: POST
+      path: /saleor-19889/fixed/checkout/lines
+      json: {checkout_id: 1, variant_id: 7, quantity: 1}
+    same_moment: 10
+
+  - name: "mastodon-37879 buggy"
+    request:
+      method: POST
+      path: /mastodon-37879/buggy/statuses
+      json: {account_id: 1, text: hello}
+      headers: {Idempotency-Key: key-1}
+    same_moment: 10
+
+  - name: "mastodon-37879 fixed"
+    request:
+      method: POST
+      path: /mastodon-37879/fixed/statuses
+      json: {account_id: 1, text: hello}
+      headers: {Idempotency-Key: key-1}
+    same_moment: 10

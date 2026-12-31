@@ -75,3 +75,9 @@ def test_ignore_lists_are_combined():
 
     merged = merge_ignored({"orders": {"created_at"}}, {"orders": {"id"}, "items": {"id"}})
     assert merged == {"orders": {"created_at", "id"}, "items": {"id"}}
+
+
+def test_successes_are_counted():
+    from twicecheck.checks import count_successes
+
+    assert count_successes(["200", "201", "401", "500", "timeout"]) == 2

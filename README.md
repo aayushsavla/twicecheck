@@ -93,7 +93,9 @@ then:
    change the database;
 4. runs the same-moment test on all of them, and the twice test on the ones
    that should be safe to repeat (webhooks, PUT and DELETE, and requests
-   that carry an event or idempotency ID).
+   that carry an event or idempotency ID);
+5. pairs up different actions that change the same table and runs the
+   together test on each pair (`--max-pairs` sets the limit, default 10).
 
 It prints what it tested and what it skipped, with the reason. Add
 `--write checks.yml` to save the list so you can replace the sample data
@@ -136,6 +138,9 @@ Add `--markdown report.md` to also write the report for a pull request comment.
 - Works with apps that use a Postgres database.
 - Needs a test database where the user is a superuser (the default in the
   official Postgres Docker image). Never point it at a production database.
+- A same-moment test also fails when more copies succeed together than
+  succeed one by one (for example, a single-use token accepted twice), or
+  when the app answers with server errors only under load.
 - Self-numbered ID columns are left out of comparisons, because their
   values depend on arrival order.
 - Only sees changes in the database (plus server errors under same-moment
@@ -150,7 +155,7 @@ Add `--markdown report.md` to also write the report for a pull request comment.
 ## Planned next
 
 1. Read a code change and test only the actions it touched.
-2. Grow the [benchmark of real bugs](benchmark/README.md) (4 of 6 caught so far)
+2. Grow the [benchmark of real bugs](benchmark/README.md) (8 of 10 caught so far)
    and run the tool against real projects, not only rebuilt copies.
 3. A GitHub App that comments on pull requests.
 

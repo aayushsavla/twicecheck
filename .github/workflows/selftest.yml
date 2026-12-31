@@ -42,14 +42,14 @@ jobs:
             exit 1
           fi
 
-      - name: Scan must find both bugs without being told where
+      - name: Scan must find the bugs without being told where
         run: |
           set +e
           twicecheck scan http://localhost:8000 \
             --database-url postgresql://shop:shop@localhost:5432/shop | tee scan.txt
           code=${PIPESTATUS[0]}
           set -e
-          grep -q "2 bug(s) found" scan.txt
+          grep -q "8 test(s): 3 bug(s) found, 5 passed" scan.txt
           if [ "$code" -ne 1 ]; then
             echo "Expected scan to find bugs (exit code 1), got $code"
             exit 1
