@@ -2,7 +2,7 @@
 # one should report, and benchmark/verify.py for the automatic check.
 base_url: http://localhost:8001
 database_url: postgresql://bench:bench@localhost:5433/bench
-attempts: 5
+attempts: 25
 
 checks:
   - name: "polar-14016 buggy"

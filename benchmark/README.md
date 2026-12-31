@@ -44,6 +44,13 @@ Case 1 exposed two gaps, both now fixed:
   ID 2 where it expected ID 1. Columns the database numbers by itself are
   now left out of comparisons.
 
+## A note on timing
+
+Timing bugs do not show on every try. On a slower machine only one or two
+of ten requests may collide. The tool repeats the same-moment test (10
+tries by default, 25 in this benchmark) and stops at the first failure.
+A pass means "not seen in that many tries", not proof.
+
 ## Run it
 
 ```bash

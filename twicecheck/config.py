@@ -47,7 +47,7 @@ class Config:
     database_url: str
     checks: list[Check]
     schema: str = "public"
-    attempts: int = 3  # how many times to retry the same-moment test
+    attempts: int = 10  # how many times to retry the same-moment test
     timeout_seconds: float = 30.0
 
 
@@ -95,6 +95,6 @@ def load(path: str | Path) -> Config:
         database_url=_require(data, "database_url", str(path)),
         checks=checks,
         schema=data.get("schema", "public"),
-        attempts=int(data.get("attempts", 3)),
+        attempts=int(data.get("attempts", 10)),
         timeout_seconds=float(data.get("timeout_seconds", 30.0)),
     )
